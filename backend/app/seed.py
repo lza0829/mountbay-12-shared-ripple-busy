@@ -1,4 +1,5 @@
 from app.db import 连接
+from app.modules import tip_12_shared_ripple_busy as 涟漪刀
 
 STUBS = [
     "绑定递归",
@@ -20,6 +21,8 @@ STUBS = [
     "只读升格窗",
     "窥视审计链",
 ]
+
+已落刀 = {"传播涟漪拒卸"}
 
 建表 = """
 CREATE TABLE IF NOT EXISTS 名空间册 (
@@ -45,6 +48,7 @@ CREATE TABLE IF NOT EXISTS 挂载账 (
 CREATE TABLE IF NOT EXISTS 忙点闸 (
   忙点号 TEXT PRIMARY KEY,
   挂载号 TEXT NOT NULL,
+  投影号 TEXT NOT NULL DEFAULT '',
   占用说明 TEXT NOT NULL DEFAULT '',
   状态 TEXT NOT NULL DEFAULT '占用',
   占用时 TEXT NOT NULL,
@@ -60,6 +64,9 @@ CREATE TABLE IF NOT EXISTS 空桩 (
 def 初始化库() -> None:
     with 连接() as c:
         c.executescript(建表)
+        涟漪刀.迁移(c)
         for n in STUBS:
             c.execute("INSERT OR IGNORE INTO 空桩(名) VALUES (?)", (n,))
+        for n in 已落刀:
+            c.execute("UPDATE 空桩 SET 状态='已落刀' WHERE 名=?", (n,))
         c.commit()

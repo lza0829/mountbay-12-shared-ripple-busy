@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 
@@ -7,8 +8,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.db import 连接
+from app.modules import tip_12_shared_ripple_busy as 涟漪刀
 
 api = APIRouter()
+api.include_router(涟漪刀.涟漪)
 
 
 def 此刻() -> str:
@@ -54,7 +57,9 @@ def 总览():
         ns = c.execute("SELECT COUNT(*) n FROM 名空间册").fetchone()["n"]
         m = c.execute("SELECT COUNT(*) n FROM 挂载账 WHERE 状态='已挂'").fetchone()["n"]
         b = c.execute("SELECT COUNT(*) n FROM 忙点闸 WHERE 状态='占用'").fetchone()["n"]
-    return {"名空间数": ns, "已挂数": m, "忙点数": b}
+        投 = c.execute("SELECT COUNT(*) n FROM 投影账 WHERE 状态='在投'").fetchone()["n"]
+        缺 = c.execute("SELECT COUNT(*) n FROM 涟漪缺口账 WHERE 状态='开口'").fetchone()["n"]
+    return {"名空间数": ns, "已挂数": m, "忙点数": b, "在投投影数": 投, "开口缺口数": 缺}
 
 
 @api.get("/名空间册")
@@ -68,14 +73,17 @@ def 名空间列表():
 def 演示入册(body: 名空间入 | None = None):
     body = body or 名空间入()
     key = "ns-" + uuid.uuid4().hex[:8]
-    with 连接() as c:
-        c.execute(
-            "INSERT INTO 名空间册(名空间键,别名,类型,说明,入册时) VALUES (?,?,?,?,?)",
-            (key, body.别名, body.类型, body.说明, 此刻()),
-        )
-        c.commit()
-        r = c.execute("SELECT * FROM 名空间册 WHERE 名空间键=?", (key,)).fetchone()
-    return 行(r)
+    try:
+        with 涟漪刀.写事务() as c:
+            c.execute(
+                "INSERT INTO 名空间册(名空间键,别名,类型,说明,入册时) VALUES (?,?,?,?,?)",
+                (key, body.别名, body.类型, body.说明, 此刻()),
+            )
+            # 涟漪扩散：shared 已挂挂载同票向新名空间补投影
+            涟漪刀.新名空间补投影(c, key)
+            return 行(c.execute("SELECT * FROM 名空间册 WHERE 名空间键=?", (key,)).fetchone())
+    except sqlite3.OperationalError as e:
+        raise HTTPException(409, f"写交错失败闭：{e}")
 
 
 @api.get("/挂载账")
@@ -87,44 +95,42 @@ def 挂载列表():
 
 @api.post("/演示/申请挂载")
 def 申请挂载(body: 挂载入):
-    with 连接() as c:
-        ns = c.execute("SELECT 1 FROM 名空间册 WHERE 名空间键=?", (body.名空间键,)).fetchone()
-        if not ns:
-            raise HTTPException(400, "名空间不存在")
-        mid = "mnt-" + uuid.uuid4().hex[:8]
-        c.execute(
-            """INSERT INTO 挂载账(挂载号,名空间键,源路径,目标路径,模式,传播,状态,只读,申请时)
-               VALUES (?,?,?,?,?,?, '已挂', ?, ?)""",
-            (
-                mid,
-                body.名空间键,
-                body.源路径,
-                body.目标路径,
-                body.模式,
-                body.传播,
-                1 if body.只读 else 0,
-                此刻(),
-            ),
-        )
-        c.commit()
-        r = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mid,)).fetchone()
-    return 行(r)
+    try:
+        with 涟漪刀.写事务() as c:
+            ns = c.execute("SELECT 1 FROM 名空间册 WHERE 名空间键=?", (body.名空间键,)).fetchone()
+            if not ns:
+                raise HTTPException(400, "名空间不存在")
+            mid = "mnt-" + uuid.uuid4().hex[:8]
+            c.execute(
+                """INSERT INTO 挂载账(挂载号,名空间键,源路径,目标路径,模式,传播,状态,只读,申请时)
+                   VALUES (?,?,?,?,?,?, '已挂', ?, ?)""",
+                (
+                    mid,
+                    body.名空间键,
+                    body.源路径,
+                    body.目标路径,
+                    body.模式,
+                    body.传播,
+                    1 if body.只读 else 0,
+                    此刻(),
+                ),
+            )
+            if body.传播 == "shared":
+                涟漪刀.挂载补投影(c, mid)
+            return 行(c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mid,)).fetchone())
+    except sqlite3.OperationalError as e:
+        raise HTTPException(409, f"写交错失败闭：{e}")
 
 
 @api.post("/mnt/{mount_id}/prop")
 def 设传播(mount_id: str, body: 传播入):
     if body.传播 not in ("private", "shared", "slave"):
         raise HTTPException(400, "传播须为 private|shared|slave")
-    with 连接() as c:
-        r = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
-        if not r:
-            raise HTTPException(404, "挂载不存在")
-        if r["状态"] != "已挂":
-            raise HTTPException(400, "仅已挂可改传播")
-        c.execute("UPDATE 挂载账 SET 传播=? WHERE 挂载号=?", (body.传播, mount_id))
-        c.commit()
-        r = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
-    return 行(r)
+    try:
+        with 涟漪刀.写事务() as c:
+            return 涟漪刀.设传播(c, mount_id, body.传播)
+    except sqlite3.OperationalError as e:
+        raise HTTPException(409, f"写交错失败闭：{e}")
 
 
 @api.get("/忙点闸")
@@ -154,42 +160,50 @@ def 占忙点(body: 忙点入):
 
 @api.post("/busy/{busy_id}/release")
 def 释放忙点(busy_id: str):
-    with 连接() as c:
-        b = c.execute("SELECT * FROM 忙点闸 WHERE 忙点号=?", (busy_id,)).fetchone()
-        if not b:
-            raise HTTPException(404, "忙点不存在")
-        if b["状态"] != "占用":
-            raise HTTPException(400, "已释放")
-        c.execute(
-            "UPDATE 忙点闸 SET 状态='已释放', 释放时=? WHERE 忙点号=?",
-            (此刻(), busy_id),
-        )
-        c.commit()
-        r = c.execute("SELECT * FROM 忙点闸 WHERE 忙点号=?", (busy_id,)).fetchone()
-    return 行(r)
+    try:
+        with 涟漪刀.写事务() as c:
+            b = c.execute("SELECT * FROM 忙点闸 WHERE 忙点号=?", (busy_id,)).fetchone()
+            if not b:
+                raise HTTPException(404, "忙点不存在")
+            if b["状态"] != "占用":
+                raise HTTPException(400, "已释放")
+            c.execute(
+                "UPDATE 忙点闸 SET 状态='已释放', 释放时=? WHERE 忙点号=?",
+                (此刻(), busy_id),
+            )
+            return 行(c.execute("SELECT * FROM 忙点闸 WHERE 忙点号=?", (busy_id,)).fetchone())
+    except sqlite3.OperationalError as e:
+        raise HTTPException(409, f"写交错失败闭：{e}")
 
 
 @api.post("/mnt/{mount_id}/umount")
-def 卸载(mount_id: str):
-    with 连接() as c:
-        m = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
-        if not m:
-            raise HTTPException(404, "挂载不存在")
-        if m["状态"] != "已挂":
-            raise HTTPException(400, "已非已挂")
-        busy = c.execute(
-            "SELECT COUNT(*) n FROM 忙点闸 WHERE 挂载号=? AND 状态='占用'",
-            (mount_id,),
-        ).fetchone()["n"]
-        if busy:
-            raise HTTPException(409, f"忙点占用中({busy})，拒绝卸载")
-        c.execute(
-            "UPDATE 挂载账 SET 状态='已卸', 卸载时=? WHERE 挂载号=?",
-            (此刻(), mount_id),
-        )
-        c.commit()
-        r = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
-    return 行(r)
+def 卸载(mount_id: str, 臂: str = "clear_same_tx"):
+    try:
+        with 涟漪刀.写事务() as c:
+            m = c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone()
+            if not m:
+                raise HTTPException(404, "挂载不存在")
+            if m["状态"] == "卸意中":
+                raise HTTPException(409, "卸意中：对齐缺口未核销，禁止宣称卸成功")
+            if m["状态"] != "已挂":
+                raise HTTPException(400, "已非已挂")
+            if m["传播"] == "shared":
+                return 涟漪刀.共享卸载(c, dict(m), 臂)
+            if 臂 != "clear_same_tx":
+                raise HTTPException(400, "非共享挂载无对端投影，缺口臂不适用")
+            busy = c.execute(
+                "SELECT COUNT(*) n FROM 忙点闸 WHERE 挂载号=? AND 状态='占用'",
+                (mount_id,),
+            ).fetchone()["n"]
+            if busy:
+                raise HTTPException(409, f"忙点占用中({busy})，拒绝卸载")
+            c.execute(
+                "UPDATE 挂载账 SET 状态='已卸', 卸载时=? WHERE 挂载号=?",
+                (此刻(), mount_id),
+            )
+            return 行(c.execute("SELECT * FROM 挂载账 WHERE 挂载号=?", (mount_id,)).fetchone())
+    except sqlite3.OperationalError as e:
+        raise HTTPException(409, f"写交错失败闭：{e}")
 
 
 @api.get("/载界验")
@@ -198,6 +212,9 @@ def 载界验():
         mounts = [行(r) for r in c.execute("SELECT * FROM 挂载账").fetchall()]
         busy = [行(r) for r in c.execute("SELECT * FROM 忙点闸 WHERE 状态='占用'").fetchall()]
         ns = [行(r) for r in c.execute("SELECT * FROM 名空间册").fetchall()]
+        差异键 = 涟漪刀.全部差异键(c)
+        在投 = c.execute("SELECT COUNT(*) n FROM 投影账 WHERE 状态='在投'").fetchone()["n"]
+        开口 = c.execute("SELECT COUNT(*) n FROM 涟漪缺口账 WHERE 状态='开口'").fetchone()["n"]
     active = [m for m in mounts if m["状态"] == "已挂"]
     issues = []
     for m in active:
@@ -208,12 +225,26 @@ def 载界验():
         if m["状态"] == "已挂" and m["挂载号"] in busy_ids:
             # 有忙点是合法态，仅记录
             pass
-    ok = len(ns) >= 1 and len(active) + sum(1 for m in mounts if m["状态"] == "已卸") >= 1 and not issues
+    ok = (
+        len(ns) >= 1
+        and len(active) + sum(1 for m in mounts if m["状态"] == "已卸") >= 1
+        and not issues
+        and not 差异键
+    )
+    if 差异键:
+        说明 = "检出涟漪假成功分叉（RIPPLE_LIE）：已卸宣称与对端在投投影无对齐证据"
+    elif ok:
+        说明 = "名空间、挂载与忙点账可对上；忙点占用时卸载应被拒绝；涟漪两臂对齐证据齐。"
+    else:
+        说明 = "缺演示链路或传播非法"
     return {
         "valid": ok,
         "名空间数": len(ns),
         "已挂数": len(active),
         "忙点数": len(busy),
-        "说明": "名空间、挂载与忙点账可对上；忙点占用时卸载应被拒绝。" if ok else "缺演示链路或传播非法",
+        "在投投影数": 在投,
+        "开口缺口数": 开口,
+        "差异键": 差异键,
+        "说明": 说明,
         "issues": issues,
     }

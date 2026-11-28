@@ -157,3 +157,14 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: rgba(14, 22, 24, 0.55);
 }
 .格 b { display: block; font-size: 1.4rem; font-family: var(--display); color: var(--path); }
+input {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 0.45rem 0.7rem;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  min-width: 16rem;
+}
+input:focus { outline: 1px solid var(--teal); }
